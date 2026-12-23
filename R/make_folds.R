@@ -141,8 +141,11 @@ cluster_folds <- function(fold_fun, cluster_ids, ...) {
 strata_folds <- function(fold_fun, cluster_ids, strata_ids, ...) {
 
   # order strata by increasing prevalence, so rarest strata is listed first
+  if (is.factor(strata_ids)) {
+    strata_ids <- droplevels(strata_ids)
+  }
   ordered <- names(sort(prop.table(table(strata_ids)), decreasing = FALSE))
-  idfac <- sort(factor(strata_ids, levels = ordered))
+  idfac <- factor(strata_ids, levels = ordered)
   nstrata <- length(levels(idfac))
   stratanums <- as.numeric(idfac)
 
@@ -154,15 +157,25 @@ strata_folds <- function(fold_fun, cluster_ids, strata_ids, ...) {
   }
   args$fold_fun <- fold_fun
   args$cluster_ids <- cluster_ids
-  # if number of observations in rarest strata < V, then V needs to change for
-  # all strata-specific folds, so V is same across all strata-specific folds
-  n_rare <- sum(stratanums == 1)
-  if (!is.null(args$V) && n_rare < args$V) {
-    warning(paste0(
-      "The number of observations in the most rare strata is ", n_rare,
-      ", and V is ", args$V, ", so using leave-one-out CV, i.e. setting V = n"
-    ))
-    args$V <- n_rare
+  # if number of units in rarest strata < V for v-fold CV, then V needs to change
+  # for all strata-specific folds, so V is same across all strata-specific folds
+  if (identical(fold_fun, folds_vfold) && !is.null(args$V)) {
+    if (is.null(cluster_ids)) {
+      n_rare <- sum(stratanums == 1)
+      unit_label <- "observations"
+    } else {
+      n_rare <- min(vapply(seq_len(nstrata), function(strata) {
+        length(levels(factor(cluster_ids[stratanums == strata])))
+      }, integer(1)))
+      unit_label <- "clusters"
+    }
+    if (n_rare < args$V) {
+      warning(paste0(
+        "The number of ", unit_label, " in the most rare strata is ", n_rare,
+        ", and V is ", args$V, ", so using leave-one-out CV, i.e. setting V = n"
+      ))
+      args$V <- n_rare
+    }
   }
   strata_folds <- lapply(seq_len(nstrata), function(strata) {
     args_strata <- args

@@ -162,3 +162,132 @@ test_that("folds2foldvec", {
   vecfolds <- folds2foldvec(folds)
   expect_equal(vecfolds, rep(seq_len(10), 2))
 })
+
+test_that("Clusters are not split across folds with unsorted strata_ids", {
+  set.seed(3)
+  cluster_ids <- c(1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 3, 4, 4, 4, 5, 5, 5, 6, 6, 6, 7, 7)
+  strata_ids <- c(1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1)
+  folds <- make_folds(cluster_ids = cluster_ids, strata_ids = strata_ids, V = 2)
+
+  expect_length(folds, 2)
+  expect_true(all(vapply(
+    folds,
+    function(f) length(intersect(f$training_set, f$validation_set)) == 0L,
+    logical(1)
+  )))
+
+  val_dt <- rbindlist(lapply(seq_along(folds), function(v) {
+    idx <- folds[[v]]$validation_set
+    data.table(fold = v, idx = idx, cluster = cluster_ids[idx], strata = strata_ids[idx])
+  }))
+
+  expect_equal(sort(val_dt$idx), seq_along(cluster_ids))
+  expect_true(all(val_dt[, uniqueN(fold), by = cluster]$V1 == 1))
+  expect_equal(val_dt[strata == 1, uniqueN(fold)], 2)
+  expect_equal(val_dt[strata == 0, uniqueN(fold)], 2)
+})
+
+test_that("Unsorted strata_ids without clusters preserves strata balance", {
+  strata_ids <- c(1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0)
+  folds <- make_folds(strata_ids = strata_ids, V = 3)
+
+  expect_length(folds, 3)
+  val_strata <- lapply(folds, function(f) strata_ids[f$validation_set])
+  expect_true(all(vapply(val_strata, function(s) sum(s == 1) == 1L, logical(1))))
+  expect_true(all(vapply(val_strata, function(s) sum(s == 0) == 3L, logical(1))))
+})
+
+test_that("Strata with fewer clusters than V adjusts V across all strata", {
+  cluster_ids <- c(rep(1, 6), rep(2, 6), 3:8)
+  strata_ids <- c(rep(0, 12), rep(1, 6))
+  expect_warning(
+    folds <- make_folds(cluster_ids = cluster_ids, strata_ids = strata_ids, V = 4)
+  )
+
+  expect_length(folds, 2)
+  val_idx <- unlist(lapply(folds, function(f) f$validation_set))
+  expect_equal(sort(val_idx), seq_along(cluster_ids))
+
+  val_dt <- rbindlist(lapply(seq_along(folds), function(v) {
+    idx <- folds[[v]]$validation_set
+    data.table(fold = v, cluster = cluster_ids[idx])
+  }))
+  expect_true(all(val_dt[, uniqueN(fold), by = cluster]$V1 == 1))
+
+  cluster_ids_rev <- c(rep(1, 5), rep(2, 5), rep(3:6, each = 5))
+  strata_ids_rev <- c(rep(1, 10), rep(0, 20))
+  expect_warning(
+    folds_rev <- make_folds(cluster_ids = cluster_ids_rev, strata_ids = strata_ids_rev, V = 4)
+  )
+
+  expect_length(folds_rev, 2)
+  val_idx_rev <- unlist(lapply(folds_rev, function(f) f$validation_set))
+  expect_equal(sort(val_idx_rev), seq_along(cluster_ids_rev))
+})
+
+test_that("folds_bootstrap and folds_montecarlo preserve V when n_clusters < V", {
+  cluster_ids <- rep(seq_len(10), each = 5)
+  strata_ids <- rep(c(0, 1), each = 25)
+
+  expect_silent(
+    boot_folds <- make_folds(
+      fold_fun = folds_bootstrap,
+      cluster_ids = cluster_ids,
+      strata_ids = strata_ids,
+      V = 20
+    )
+  )
+  expect_length(boot_folds, 20)
+  expect_true(all(vapply(boot_folds, function(f) {
+    length(intersect(f$training_set, f$validation_set)) == 0L &&
+      length(intersect(cluster_ids[f$training_set], cluster_ids[f$validation_set])) == 0L
+  }, logical(1))))
+
+  expect_silent(
+    mc_folds <- make_folds(
+      fold_fun = folds_montecarlo,
+      cluster_ids = cluster_ids,
+      strata_ids = strata_ids,
+      V = 20
+    )
+  )
+  expect_length(mc_folds, 20)
+  expect_true(all(vapply(mc_folds, function(f) {
+    length(intersect(f$training_set, f$validation_set)) == 0L &&
+      length(intersect(cluster_ids[f$training_set], cluster_ids[f$validation_set])) == 0L
+  }, logical(1))))
+})
+
+test_that("Unused factor levels in strata_ids are dropped", {
+  strata_ids <- factor(
+    c("b", "a", "b", "a", "b", "a", "b", "a", "b", "a"),
+    levels = c("a", "b", "unused")
+  )
+  folds_unclustered <- make_folds(strata_ids = strata_ids, V = 2)
+  expect_length(folds_unclustered, 2)
+  expect_equal(
+    sort(unlist(lapply(folds_unclustered, function(f) f$validation_set))),
+    seq_along(strata_ids)
+  )
+
+  cluster_ids <- c(1, 2, 3, 4, 5, 6, 1, 2, 5, 6)
+  folds_clustered <- make_folds(
+    cluster_ids = cluster_ids,
+    strata_ids = strata_ids,
+    V = 2
+  )
+  expect_length(folds_clustered, 2)
+  expect_equal(
+    sort(unlist(lapply(folds_clustered, function(f) f$validation_set))),
+    seq_along(strata_ids)
+  )
+})
+
+test_that("NA cluster_ids count matches cluster_folds in strata_folds", {
+  cluster_ids <- c(1, 2, NA, 4, 5, 6, 7, 8, 9)
+  strata_ids <- c(0, 0, 0, 1, 1, 1, 1, 1, 1)
+  expect_warning(
+    folds <- make_folds(cluster_ids = cluster_ids, strata_ids = strata_ids, V = 3)
+  )
+  expect_length(folds, 2)
+})
